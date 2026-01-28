@@ -1,0 +1,46 @@
+# Maintainer: Helwan Linux Team <helwanlinux@gmail.com>
+pkgname=hel-space-fight
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="A space-themed game built with Pygame for the Helwan Linux community."
+arch=('any')
+url="https://github.com/helwan-linux/space-fight"
+license=('MIT')
+depends=('python' 'python-pygame')
+source=("git+https://github.com/helwan-linux/space-fight.git")
+md5sums=('SKIP')
+
+package() {
+    # الدخول للمجلد الذي نزل من جيت هاب
+    cd "$srcdir/space-fight"
+
+    # إنشاء المسارات في النظام
+    install -d "$pkgdir/usr/share/hel-space-fight"
+    install -d "$pkgdir/usr/bin"
+    install -d "$pkgdir/usr/share/applications"
+
+    # نسخ محتويات مجلد hel-space-fight بالكامل (اللي جواه main_pygame.py والـ assets)
+    cp -r hel-space-fight/* "$pkgdir/usr/share/hel-space-fight/"
+
+    # إنشاء سكربت التشغيل الذكي
+    cat <<EOF > "$pkgdir/usr/bin/hel-space-fight"
+#!/bin/bash
+GAME_DIR="/usr/share/hel-space-fight"
+cd "\$GAME_DIR" || exit 1
+export PYTHONPATH="\$GAME_DIR:\$PYTHONPATH"
+python3 "main_pygame.py" "\$@"
+EOF
+    chmod +x "$pkgdir/usr/bin/hel-space-fight"
+
+    # ملف سطح المكتب
+    cat <<EOF > "$pkgdir/usr/share/applications/hel-space-fight.desktop"
+[Desktop Entry]
+Name=Hel Space Fight
+Comment=2D space shooter game
+Exec=hel-space-fight
+Icon=/usr/share/hel-space-fight/assets/icon.png
+Terminal=false
+Type=Application
+Categories=Game;ArcadeGame;
+EOF
+}
