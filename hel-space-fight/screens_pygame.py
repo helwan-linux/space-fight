@@ -1,420 +1,485 @@
+# screens_pygame.py - menu, settings, game, pause and game-over screens.
+import math
+
 import pygame
-import os
-import sys
 
-from utils import get_asset_path
-from game_core_pygame import GameWidget_Pygame # Adjust import based on your structure
+from game_core_pygame import DIFFICULTY, Backdrop, GameWorld
+from utils import HEIGHT, WIDTH, clamp
 
-# --- Pygame Specific Implementations for Kivy Widgets ---
+ACTIVATE_KEYS = (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE)
+STRICT_ACTIVATE_KEYS = (pygame.K_RETURN, pygame.K_KP_ENTER)
 
-class PygameButton:
-    def __init__(self, text, rect, action):
-        self.text = text
-        self.rect = pygame.Rect(rect)
-        self.action = action # This action is expected to be a callable method
-        self.font = pygame.font.Font(None, 36)
-        self.color = (0, 128, 255) # Blue
-        self.text_color = (255, 255, 255) # White
 
-    def draw(self, screen):
-        pygame.draw.rect(screen, self.color, self.rect)
-        text_surf = self.font.render(self.text, True, self.text_color)
-        text_rect = text_surf.get_rect(center=self.rect.center)
-        screen.blit(text_surf, text_rect)
+# ------------------------------------------------------------------------- UI
+class MenuItem:
+    def __init__(self, label, kind="button", action=None, value=0.0, options=None, index=0, on_change=None):
+        self.label = label
+        self.kind = kind            # "button" | "slider" | "choice"
+        self.action = action
+        self.value = value
+        self.options = options or []
+        self.index = index
+        self.on_change = on_change
 
-    def handle_click(self, pos):
-        if self.rect.collidepoint(pos):
-            self.action() # Call the action here
-            return True
-        return False
 
-class PygameSlider:
-    def __init__(self, rect, min_val, max_val, initial_val, on_value_change):
-        self.rect = pygame.Rect(rect)
-        self.min_val = min_val
-        self.max_val = max_val
-        self.value = initial_val
-        self.on_value_change = on_value_change
-        self.is_dragging = False # حالة لتتبع ما إذا كان المزلاج يتم سحبه حالياً
+class MenuList:
+    """Vertical menu usable with keyboard (arrows/WASD/Enter) and mouse."""
 
-        self.rail_color = (100, 100, 100) # Dark gray
-        self.knob_color = (0, 180, 255) # Light blue
-        self.knob_radius = 10
+    def __init__(self, assets, items, cx, top, width=340, height=50, gap=12, activate_keys=ACTIVATE_KEYS):
+        self.assets = assets
+        self.items = items
+        self.sel = 0
+        self.drag = None
+        self.activate_keys = activate_keys
+        self.rects = [pygame.Rect(cx - width // 2, top + i * (height + gap), width, height) for i in range(len(items))]
 
-        self._update_knob_pos()
+    def _track(self, i):
+        r = self.rects[i]
+        return pygame.Rect(r.x + int(r.width * 0.46), r.centery - 4, int(r.width * 0.5), 8)
 
-    def _update_knob_pos(self):
-        # حساب موضع زر المزلاج بناءً على القيمة الحالية
-        # تأكد من أن حساب النسبة المئوية صحيح لتجنب تجاوز المزلاج حدوده
-        normalized_value = (self.value - self.min_val) / (self.max_val - self.min_val)
-        self.knob_x = self.rect.x + normalized_value * self.rect.width
-        self.knob_pos = (self.knob_x, self.rect.centery)
-        self.knob_rect = pygame.Rect(self.knob_pos[0] - self.knob_radius, self.knob_pos[1] - self.knob_radius,
-                                     self.knob_radius * 2, self.knob_radius * 2)
+    def _set_slider_from_x(self, i, x):
+        t = self._track(i)
+        item = self.items[i]
+        item.value = clamp((x - t.x) / float(t.width), 0.0, 1.0)
+        if item.on_change:
+            item.on_change(item.value)
 
-    def _update_value_from_pos(self, mouse_x):
-        # حساب القيمة بناءً على موضع الفأرة
-        normalized_x = (mouse_x - self.rect.x) / self.rect.width
-        # ضمان أن القيمة تظل بين 0 و 1 قبل تطبيق min_val و max_val
-        normalized_x = max(0.0, min(1.0, normalized_x)) 
-        
-        self.value = self.min_val + normalized_x * (self.max_val - self.min_val)
-        # لا داعي لـ clamp هنا إذا تم عمل clamp لـ normalized_x
-        # self.value = max(self.min_val, min(self.max_val, self.value)) # Clamp value
-        self.on_value_change(self, self.value) # استدعاء دالة رد الاتصال
-        self._update_knob_pos() # تحديث موضع زر المزلاج بعد تغيير القيمة
+    def _adjust(self, direction):
+        item = self.items[self.sel]
+        if item.kind == "slider":
+            item.value = clamp(item.value + 0.05 * direction, 0.0, 1.0)
+            if item.on_change:
+                item.on_change(item.value)
+            self.assets.play("click.wav", 0.4, gap=0.05)
+        elif item.kind == "choice" and item.options:
+            item.index = (item.index + direction) % len(item.options)
+            if item.on_change:
+                item.on_change(item.index)
+            self.assets.play("click.wav", 0.6, gap=0.05)
 
-    def draw(self, screen):
-        # رسم المسار (rail)
-        pygame.draw.line(screen, self.rail_color, self.rect.midleft, self.rect.midright, 5)
-        # رسم زر المزلاج (knob)
-        pygame.draw.circle(screen, self.knob_color, (int(self.knob_pos[0]), int(self.knob_pos[1])), self.knob_radius)
+    def _activate(self):
+        item = self.items[self.sel]
+        self.assets.play("click.wav", 0.7, gap=0.05)
+        if item.kind == "button" and item.action:
+            item.action()
+        elif item.kind == "choice":
+            self._adjust(1)
 
     def handle_event(self, event):
-        if event.type == pygame.MOUSEBUTTONDOWN:
-            if event.button == 1: # النقر بالزر الأيسر
-                # تحقق إذا تم النقر على زر المزلاج أو على المسار نفسه
-                if self.knob_rect.collidepoint(event.pos) or self.rect.collidepoint(event.pos):
-                    self.is_dragging = True
-                    self._update_value_from_pos(event.pos[0]) # تحديث فوري عند النقر
-                    return True # تم التعامل مع الحدث
-        elif event.type == pygame.MOUSEBUTTONUP:
-            if event.button == 1: # رفع الزر الأيسر
-                if self.is_dragging: # تأكد أننا كنا نسحب قبل الرفع
-                    self.is_dragging = False
-                    return True # تم التعامل مع الحدث
+        n = len(self.items)
+        if event.type == pygame.KEYDOWN:
+            k = event.key
+            if k in (pygame.K_UP, pygame.K_w):
+                self.sel = (self.sel - 1) % n
+                self.assets.play("click.wav", 0.4, gap=0.05)
+                return True
+            if k in (pygame.K_DOWN, pygame.K_s):
+                self.sel = (self.sel + 1) % n
+                self.assets.play("click.wav", 0.4, gap=0.05)
+                return True
+            if k in (pygame.K_LEFT, pygame.K_a):
+                self._adjust(-1)
+                return True
+            if k in (pygame.K_RIGHT, pygame.K_d):
+                self._adjust(1)
+                return True
+            if k in self.activate_keys:
+                self._activate()
+                return True
         elif event.type == pygame.MOUSEMOTION:
-            if self.is_dragging: # فقط إذا كنا نسحب حالياً
-                self._update_value_from_pos(event.pos[0]) # تحديث مستمر أثناء السحب
-                return True # تم التعامل مع الحدث
-        return False # لم يتم التعامل مع الحدث بواسطة هذا المزلاج
-
-class PygameScreen:
-    def __init__(self, name, app_ref):
-        self.name = name
-        self.app = app_ref
-        self.buttons = []
-        # Changed labels to store (text_str, text_surface, rect) for easier updates
-        self.labels = [] # Stores (text_str, text_surface, rect) tuples
-        self.sliders = [] # For settings screen
-
-    def draw(self, screen):
-        # Default draw method, can be overridden
-        screen.fill((0, 0, 0)) # Black background
-        # Iterate through labels and draw them
-        for text_str, text_surface, rect in self.labels:
-            screen.blit(text_surface, rect)
-        for button in self.buttons:
-            button.draw(screen)
-        for slider in self.sliders:
-            slider.draw(screen)
-
-    def handle_event(self, event):
-        # Default event handler, can be overridden
-        # For buttons
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            for button in self.buttons:
-                if button.handle_click(event.pos):
-                    return True # Event handled by a button
-
-        # For sliders (typically only in SettingsScreen)
-        for slider in self.sliders:
-            if slider.handle_event(event):
-                return True # Event handled by a slider
+            if self.drag is not None:
+                self._set_slider_from_x(self.drag, event.pos[0])
+                return True
+            for i, r in enumerate(self.rects):
+                if r.collidepoint(event.pos) and self.sel != i:
+                    self.sel = i
+                    break
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            for i, r in enumerate(self.rects):
+                if r.collidepoint(event.pos):
+                    self.sel = i
+                    item = self.items[i]
+                    if item.kind == "slider":
+                        self.drag = i
+                        self._set_slider_from_x(i, event.pos[0])
+                    else:
+                        self._activate()
+                    return True
+        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+            if self.drag is not None:
+                self.drag = None
+                return True
         return False
 
-    def on_enter(self):
-        print(f"Pygame Screen: Entered {self.name}.")
-        # Additional logic when screen is entered (e.g., play music)
+    def draw(self, screen, t):
+        a = self.assets
+        for i, (item, r) in enumerate(zip(self.items, self.rects)):
+            sel = i == self.sel
+            pulse = 0.5 + 0.5 * math.sin(t * 5) if sel else 0.0
+            fill = (26, 60, 120) if sel else (14, 22, 44)
+            border = (int(90 + 80 * pulse), int(170 + 60 * pulse), 255) if sel else (50, 72, 112)
+            pygame.draw.rect(screen, fill, r, border_radius=10)
+            pygame.draw.rect(screen, border, r, 2, border_radius=10)
+            col = (255, 255, 255) if sel else (190, 205, 235)
+            if item.kind == "button":
+                s = a.text(item.label, 34, col)
+                screen.blit(s, s.get_rect(center=r.center))
+            else:
+                screen.blit(a.text(item.label, 28, col), (r.x + 16, r.centery - 11))
+                if item.kind == "slider":
+                    tr = self._track(i)
+                    pygame.draw.rect(screen, (40, 52, 84), tr, border_radius=4)
+                    pygame.draw.rect(screen, (70, 170, 255), (tr.x, tr.y, int(tr.width * item.value), tr.height), border_radius=4)
+                    pygame.draw.circle(screen, (255, 255, 255), (tr.x + int(tr.width * item.value), tr.centery), 9)
+                else:
+                    txt = a.text("< %s >" % item.options[item.index], 28, (120, 215, 255) if sel else (150, 180, 220))
+                    screen.blit(txt, (r.right - 16 - txt.get_width(), r.centery - 11))
+
+
+# -------------------------------------------------------------------- screens
+class Screen:
+    name = "screen"
+
+    def __init__(self, app):
+        self.app = app
+        self.assets = app.assets
+        self.t = 0.0
+
+    def on_enter(self, **kw):
+        self.t = 0.0
 
     def on_leave(self):
-        print(f"Pygame Screen: Left {self.name}.")
-        # Additional logic when screen is left (e.g., stop music)
+        pass
 
-class PygameScreenManager:
-    def __init__(self, app_ref, initial_width=800, initial_height=600):
-        self.app = app_ref # Reference to the main app instance
+    def on_focus_lost(self):
+        pass
+
+    def handle_event(self, event):
+        pass
+
+    def update(self, dt):
+        self.t += dt
+
+    def draw(self, screen):
+        screen.fill((0, 0, 0))
+
+
+def draw_title(screen, assets, t, y=110):
+    a = assets
+    main = a.text("HEL SPACE FIGHT", 96, (120, 210, 255))
+    glow = a.glow(160, (30, 80, 160))
+    bob = math.sin(t * 1.6) * 4
+    screen.blit(glow, (WIDTH // 2 - 160, int(y + bob) - 130), special_flags=pygame.BLEND_RGB_ADD)
+    screen.blit(main, main.get_rect(center=(WIDTH // 2, int(y + bob))))
+    sub = a.text("D E F E N D   T H E   G A L A X Y", 26, (255, 200, 110))
+    screen.blit(sub, sub.get_rect(center=(WIDTH // 2, int(y + 52 + bob))))
+
+
+class MainMenuScreen(Screen):
+    name = "menu"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.backdrop = Backdrop(self.assets, speed=22, seed=3)
+        self.ship = self.assets.fit("player.png", w=96)
+        items = [
+            MenuItem("Start Game", action=lambda: app.root.goto("game", new=True)),
+            MenuItem("Settings", action=lambda: app.root.goto("settings", back="menu")),
+            MenuItem("Exit", action=lambda: pygame.event.post(pygame.event.Event(pygame.QUIT))),
+        ]
+        self.menu = MenuList(self.assets, items, WIDTH // 2, 250)
+
+    def on_enter(self, **kw):
+        super().on_enter()
+        self.assets.start_music()
+        self.assets.duck_music(1.0)
+
+    def handle_event(self, event):
+        self.menu.handle_event(event)
+
+    def update(self, dt):
+        super().update(dt)
+        self.backdrop.update(dt)
+
+    def draw(self, screen):
+        self.backdrop.draw(screen)
+        draw_title(screen, self.assets, self.t)
+        self.menu.draw(screen, self.t)
+        a = self.assets
+        # hovering ship decoration
+        sy = 470 + math.sin(self.t * 2.0) * 8
+        screen.blit(self.ship, self.ship.get_rect(center=(WIDTH // 2, int(sy))))
+        hi = a.text("BEST SCORE  %d     BEST WAVE  %d" % (self.app.save["high_score"], self.app.save["best_wave"]), 24, (255, 220, 120))
+        screen.blit(hi, hi.get_rect(center=(WIDTH // 2, 548)))
+        hint = a.text("Arrows / WASD move  -  Space or Mouse fire  -  B bomb  -  P / Esc pause  -  F11 fullscreen", 19, (150, 165, 200))
+        screen.blit(hint, hint.get_rect(center=(WIDTH // 2, 578)))
+
+
+class SettingsScreen(Screen):
+    name = "settings"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.backdrop = Backdrop(self.assets, speed=22, seed=3)
+        self.back = "menu"
+        s = app.save
+        self.items = [
+            MenuItem("Music", "slider", value=s["music_volume"], on_change=self._music),
+            MenuItem("Sound FX", "slider", value=s["sfx_volume"], on_change=self._sfx),
+            MenuItem("Difficulty", "choice", options=[d["name"] for d in DIFFICULTY], index=s["difficulty"], on_change=self._difficulty),
+            MenuItem("Screen Shake", "choice", options=["On", "Off"], index=0 if s["screen_shake"] else 1, on_change=self._shake),
+            MenuItem("Fullscreen", "choice", options=["Off", "On"], index=1 if s["fullscreen"] else 0, on_change=self._fullscreen),
+            MenuItem("Back", action=self.go_back),
+        ]
+        self.menu = MenuList(self.assets, self.items, WIDTH // 2, 170, width=480, height=50, gap=12)
+
+    def on_enter(self, back="menu", **kw):
+        super().on_enter()
+        self.back = back
+        s = self.app.save
+        self.items[4].index = 1 if s["fullscreen"] else 0  # may have changed via F11
+
+    def _music(self, v):
+        self.app.save["music_volume"] = v
+        self.assets.set_volumes(music=v)
+
+    def _sfx(self, v):
+        self.app.save["sfx_volume"] = v
+        self.assets.set_volumes(sfx=v)
+
+    def _difficulty(self, i):
+        self.app.save["difficulty"] = i
+
+    def _shake(self, i):
+        self.app.save["screen_shake"] = (i == 0)
+
+    def _fullscreen(self, i):
+        self.app.set_fullscreen(i == 1)
+
+    def go_back(self):
+        self.app.save_game_data()
+        self.app.root.goto(self.back, resume=True)
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.go_back()
+            return
+        self.menu.handle_event(event)
+
+    def update(self, dt):
+        super().update(dt)
+        self.backdrop.update(dt)
+        self.items[4].index = 1 if self.app.fullscreen else 0  # stays in sync with F11
+
+    def draw(self, screen):
+        self.backdrop.draw(screen)
+        t = self.assets.text("SETTINGS", 64, (120, 210, 255))
+        screen.blit(t, t.get_rect(center=(WIDTH // 2, 100)))
+        self.menu.draw(screen, self.t)
+        note = self.assets.text("Difficulty applies to the next game", 20, (150, 165, 200))
+        screen.blit(note, note.get_rect(center=(WIDTH // 2, 556)))
+
+
+class GameScreen(Screen):
+    name = "game"
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.world = GameWorld(app)
+        self.mouse_armed = False
+
+    def on_enter(self, new=False, **kw):
+        super().on_enter()
+        if new:
+            self.world.reset()
+        self.mouse_armed = False  # a held mouse button from a menu click must not auto-fire
+        self.assets.start_music()
+        self.assets.duck_music(1.0)
+
+    def pause(self):
+        if self.world.state == "playing":
+            self.world.set_input(False, False, False, False, False)
+            snap = pygame.display.get_surface().copy()
+            self.app.root.goto("pause", snapshot=snap)
+
+    def on_focus_lost(self):
+        self.pause()
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN:
+            if event.key in (pygame.K_ESCAPE, pygame.K_p):
+                self.pause()
+            elif event.key in (pygame.K_b, pygame.K_x, pygame.K_LSHIFT, pygame.K_RSHIFT):
+                self.world.use_bomb()
+
+    def update(self, dt):
+        super().update(dt)
+        w = self.world
+        keys = pygame.key.get_pressed()
+        mouse = pygame.mouse.get_pressed()
+        if not mouse[0]:
+            self.mouse_armed = True
+        fire = keys[pygame.K_SPACE] or keys[pygame.K_z] or (self.mouse_armed and mouse[0])
+        w.set_input(keys[pygame.K_LEFT] or keys[pygame.K_a], keys[pygame.K_RIGHT] or keys[pygame.K_d],
+                    keys[pygame.K_UP] or keys[pygame.K_w], keys[pygame.K_DOWN] or keys[pygame.K_s], bool(fire))
+        w.update(dt)
+        if w.finished:
+            w.finished = False
+            stats = w.stats()
+            new_best = self.app.record_run(stats)
+            self.app.root.goto("gameover", stats=stats, new_best=new_best, snapshot=None)
+
+    def draw(self, screen):
+        self.world.draw(screen)
+
+
+class OverlayScreen(Screen):
+    """Screen drawn on top of a frozen frame."""
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.snapshot = None
+        self.dim = pygame.Surface((WIDTH, HEIGHT))
+        self.dim.fill((0, 0, 10))
+        self.dim.set_alpha(165)
+
+    def draw_base(self, screen):
+        if self.snapshot is not None:
+            screen.blit(self.snapshot, (0, 0))
+        else:
+            screen.fill((0, 0, 0))
+        screen.blit(self.dim, (0, 0))
+
+
+class PauseScreen(OverlayScreen):
+    name = "pause"
+
+    def __init__(self, app):
+        super().__init__(app)
+        items = [
+            MenuItem("Resume", action=self.resume),
+            MenuItem("Settings", action=lambda: app.root.goto("settings", back="pause")),
+            MenuItem("Quit to Menu", action=self.quit_to_menu),
+        ]
+        self.menu = MenuList(self.assets, items, WIDTH // 2, 250)
+
+    def on_enter(self, snapshot=None, resume=False, **kw):
+        super().on_enter()
+        if snapshot is not None:
+            self.snapshot = snapshot
+        self.menu.sel = 0
+        self.assets.duck_music(0.35)
+
+    def on_leave(self):
+        self.assets.duck_music(1.0)
+
+    def resume(self):
+        self.app.root.goto("game", new=False)
+
+    def quit_to_menu(self):
+        stats = self.app.root.screens["game"].world.stats()
+        if stats["score"] > 0:
+            self.app.record_run(stats)
+        self.app.root.goto("menu")
+
+    def handle_event(self, event):
+        if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_p):
+            self.resume()
+            return
+        self.menu.handle_event(event)
+
+    def draw(self, screen):
+        self.draw_base(screen)
+        t = self.assets.text("PAUSED", 80, (255, 255, 255))
+        screen.blit(t, t.get_rect(center=(WIDTH // 2, 150)))
+        self.menu.draw(screen, self.t)
+
+
+class GameOverScreen(OverlayScreen):
+    name = "gameover"
+
+    def __init__(self, app):
+        super().__init__(app)
+        items = [
+            MenuItem("Play Again", action=lambda: app.root.goto("game", new=True)),
+            MenuItem("Main Menu", action=lambda: app.root.goto("menu")),
+        ]
+        # Space is the fire key, so only Enter activates here (no accidental restarts)
+        self.menu = MenuList(self.assets, items, WIDTH // 2, 440, width=300, activate_keys=STRICT_ACTIVATE_KEYS)
+        self.stats = {}
+        self.new_best = False
+        self.lock = 0.0
+
+    def on_enter(self, stats=None, new_best=False, snapshot=None, **kw):
+        super().on_enter()
+        self.stats = stats or {}
+        self.new_best = new_best
+        self.lock = 0.8
+        self.snapshot = pygame.display.get_surface().copy()
+        self.menu.sel = 0
+        self.assets.duck_music(0.5)
+
+    def on_leave(self):
+        self.assets.duck_music(1.0)
+
+    def handle_event(self, event):
+        if self.lock > 0 and event.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN):
+            return
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.app.root.goto("menu")
+            return
+        self.menu.handle_event(event)
+
+    def update(self, dt):
+        super().update(dt)
+        self.lock = max(0.0, self.lock - dt)
+
+    def draw(self, screen):
+        self.draw_base(screen)
+        a = self.assets
+        s = self.stats
+        title = a.text("GAME OVER", 88, (255, 80, 70))
+        screen.blit(title, title.get_rect(center=(WIDTH // 2, 100)))
+        if self.new_best:
+            col = (255, 220, 90) if int(self.t * 3) % 2 == 0 else (255, 255, 255)
+            nb = a.text("NEW HIGH SCORE!", 44, col)
+            screen.blit(nb, nb.get_rect(center=(WIDTH // 2, 165)))
+        rows = [("Score", "%d" % s.get("score", 0)),
+                ("Wave reached", "%d" % s.get("wave", 1)),
+                ("Enemies destroyed", "%d" % s.get("kills", 0)),
+                ("Accuracy", "%d%%" % int(s.get("accuracy", 0))),
+                ("Best combo", "%d" % s.get("max_combo", 0)),
+                ("Time", "%d:%02d" % divmod(int(s.get("time", 0)), 60))]
+        y = 215
+        for label, val in rows:
+            screen.blit(a.text(label, 30, (170, 190, 230)), (WIDTH // 2 - 190, y))
+            v = a.text(val, 30, (255, 255, 255))
+            screen.blit(v, (WIDTH // 2 + 190 - v.get_width(), y))
+            y += 36
+        self.menu.draw(screen, self.t)
+
+
+# -------------------------------------------------------------------- manager
+class ScreenManager:
+    def __init__(self, app):
+        self.app = app
         self.screens = {}
-        self._current_screen = None
-        self._previous_screen = None # To go back from settings
-
-        # GameWidget is now directly part of the manager for easy access
-        self.game_music_path = get_asset_path("background_music.ogg")
-        self.game_widget = GameWidget_Pygame(self.app, self.game_music_path)
-
-        self.add_screen(MainMenuScreen_Pygame(name='menu', app_ref=self.app))
-        self.add_screen(SettingsScreen_Pygame(name='settings', app_ref=self.app))
-        self.add_screen(GameScreen_Pygame(name='game', app_ref=self.app, game_widget=self.game_widget)) # Pass game_widget
-        self.add_screen(PauseScreen_Pygame(name='pause', app_ref=self.app)) # This line is calling the constructor
-
-        self.current = 'menu' # Set initial screen
-
-    def add_screen(self, screen_obj):
-        self.screens[screen_obj.name] = screen_obj
+        self._current = None
+        for cls in (MainMenuScreen, SettingsScreen, GameScreen, PauseScreen, GameOverScreen):
+            self.screens[cls.name] = cls(app)
 
     @property
     def current(self):
-        return self._current_screen.name if self._current_screen else None
-
-    @current.setter
-    def current(self, screen_name):
-        if screen_name not in self.screens:
-            print(f"Error: Screen '{screen_name}' does not exist.")
-            return
-
-        if self._current_screen:
-            self._current_screen.on_leave() # Call on_leave for old screen
-
-        print(f"DEBUG: Setting screen to: {screen_name}")
-        self._current_screen = self.screens[screen_name]
-        self._current_screen.on_enter() # Call on_enter for new screen
-
-        # If transitioning to game screen, ensure game is running
-        if screen_name == 'game':
-            if not self.game_widget.is_game_running: # Only start if not already running
-                 self.game_widget.start_game()
-            else: # If resuming, ensure it's unpaused
-                self.game_widget.resume_game()
-        elif screen_name == 'pause':
-            self.game_widget.pause_game()
+        return self._current.name if self._current else None
 
     @property
     def current_screen(self):
-        return self._current_screen
+        return self._current
 
-# --- Specific Screen Implementations ---
-
-class MainMenuScreen_Pygame(PygameScreen):
-    def __init__(self, name, app_ref, **kwargs):
-        super().__init__(name, app_ref)
-
-        button_width, button_height = 200, 80
-        center_x = self.app.screen_width / 2
-
-        # Title Label
-        title_font = pygame.font.Font(None, 60)
-        title_text_str = "Helwan Linux Game" # Store the raw text
-        title_text_surf = title_font.render(title_text_str, True, (255, 255, 255))
-        title_rect = title_text_surf.get_rect(center=(center_x, self.app.screen_height * 0.7))
-        self.labels.append((title_text_str, title_text_surf, title_rect))
-
-        # Buttons
-        self.buttons.append(PygameButton("Start Game", (center_x - button_width/2, self.app.screen_height * 0.5 - button_height/2, button_width, button_height), self.start_game))
-        self.buttons.append(PygameButton("Settings", (center_x - button_width/2, self.app.screen_height * 0.35 - button_height/2, button_width, button_height), self.open_settings))
-        self.buttons.append(PygameButton("Exit", (center_x - button_width/2, self.app.screen_height * 0.2 - button_height/2, button_width, button_height), self.exit_game))
-
-    def start_game(self):
-        print("Pygame Main Menu: Start Game pressed.")
-        self.app.root.current = 'game' # Change screen to game
-
-    def open_settings(self):
-        print("Pygame Main Menu: Settings pressed.")
-        self.app.root._previous_screen = self.name # Store current screen to return to it
-        self.app.root.current = 'settings'
-
-    def exit_game(self):
-        print("Pygame Main Menu: Exit pressed.")
-        pygame.event.post(pygame.event.Event(pygame.QUIT)) # Post QUIT event to end game loop
-
-class SettingsScreen_Pygame(PygameScreen):
-    def __init__(self, name, app_ref, **kwargs):
-        super().__init__(name, app_ref)
-
-        button_width, button_height = 150, 60
-        slider_width, slider_height = 400, 20
-        
-        center_x = self.app.screen_width / 2
-
-        # Fonts
-        self.title_font = pygame.font.Font(None, 50)
-        self.label_font = pygame.font.Font(None, 36)
-
-        # Title Label (stored as (text_str, text_surf, rect))
-        title_text_str = "Settings"
-        title_text_surf = self.title_font.render(title_text_str, True, (255, 255, 255))
-        title_rect = title_text_surf.get_rect(center=(center_x, self.app.screen_height * 0.85))
-        self.labels.append((title_text_str, title_text_surf, title_rect))
-
-        # Music Volume Label (initially rendered)
-        music_label_str = f"Music Volume: {self.app.music_volume:.2f}"
-        music_label_surf = self.label_font.render(music_label_str, True, (255, 255, 255))
-        self.music_label_rect = music_label_surf.get_rect(center=(center_x, self.app.screen_height * 0.65 + 30))
-        # Store a placeholder for music volume, it will be updated in draw
-        self.labels.append(("Music Volume", music_label_surf, self.music_label_rect)) 
-
-        self.music_slider = PygameSlider(
-            (center_x - slider_width/2, self.app.screen_height * 0.65, slider_width, slider_height),
-            0.0, 1.0, self.app.music_volume, self.on_music_volume_change
-        )
-        self.sliders.append(self.music_slider)
-
-        # SFX Volume Label (initially rendered)
-        sfx_label_str = f"SFX Volume: {self.app.sfx_volume:.2f}"
-        sfx_label_surf = self.label_font.render(sfx_label_str, True, (255, 255, 255))
-        self.sfx_label_rect = sfx_label_surf.get_rect(center=(center_x, self.app.screen_height * 0.45 + 30))
-        # Store a placeholder for SFX volume, it will be updated in draw
-        self.labels.append(("SFX Volume", sfx_label_surf, self.sfx_label_rect))
-
-        self.sfx_slider = PygameSlider(
-            (center_x - slider_width/2, self.app.screen_height * 0.45, slider_width, slider_height),
-            0.0, 1.0, self.app.sfx_volume, self.on_sfx_volume_change
-        )
-        self.sliders.append(self.sfx_slider)
-
-        # Back Button
-        self.buttons.append(PygameButton("Back", (center_x - button_width/2, self.app.screen_height * 0.2 - button_height/2, button_width, button_height), self.go_back))
-
-    def draw(self, screen):
-        screen.fill((0, 0, 0)) # Black background
-
-        # Render and blit dynamic labels (Music and SFX volume)
-        current_music_text = f"Music Volume: {self.app.music_volume:.2f}"
-        music_text_surf = self.label_font.render(current_music_text, True, (255, 255, 255))
-        screen.blit(music_text_surf, self.music_label_rect)
-
-        current_sfx_text = f"SFX Volume: {self.app.sfx_volume:.2f}"
-        sfx_text_surf = self.label_font.render(current_sfx_text, True, (255, 255, 255))
-        screen.blit(sfx_text_surf, self.sfx_label_rect)
-        
-        # Draw static labels (like "Settings" title)
-        for text_str, text_surface, rect in self.labels:
-            if text_str == "Settings": # Check for the specific string
-                screen.blit(text_surface, rect)
-
-        for button in self.buttons:
-            button.draw(screen)
-        for slider in self.sliders:
-            slider.draw(screen)
-
-    def handle_event(self, event):
-        # Handle mouse button clicks for buttons and sliders
-        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-            for button in self.buttons:
-                if button.handle_click(event.pos):
-                    return True # Event handled by a button
-            for slider in self.sliders:
-                if slider.handle_event(event): # Slider handles its own events
-                    return True # Event handled by a slider
-        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
-            for slider in self.sliders:
-                if slider.handle_event(event): # Ensure slider stops dragging
-                    return True # Event handled
-        elif event.type == pygame.MOUSEMOTION:
-            # Only propagate MOUSEMOTION if a slider is actively dragging
-            for slider in self.sliders:
-                if slider.is_dragging: # Check if this slider is currently being dragged
-                    if slider.handle_event(event):
-                        return True # Event handled by the currently dragging slider
-        return False # Event not handled
-
-    def on_music_volume_change(self, slider, value):
-        self.app.music_volume = value
-        pygame.mixer.music.set_volume(value)
-        print(f"Music Volume: {value:.2f}")
-
-    def on_sfx_volume_change(self, slider, value):
-        self.app.sfx_volume = value
-        # In a real game, you'd set volume for all active sound effects or future ones
-        print(f"SFX Volume: {value:.2f}")
-
-    def go_back(self):
-        print("Settings screen: Back pressed.")
-        self.app.save_game_data() # Save settings when going back
-        # Go back to the previous screen (menu or pause)
-        if self.app.root._previous_screen:
-            self.app.root.current = self.app.root._previous_screen
-            self.app.root._previous_screen = None # Clear it
-        else:
-            self.app.root.current = 'menu' # Default to menu if no previous screen set
-
-class GameScreen_Pygame(PygameScreen):
-    def __init__(self, name, app_ref, game_widget, **kwargs):
-        super().__init__(name, app_ref)
-        self.game_widget = game_widget # GameWidget instance is passed in
-        # Add background image directly to this screen if it's static
-        self.background_image = None
-        background_path = get_asset_path("background.png")
-        if os.path.exists(background_path):
-            try:
-                self.background_image = pygame.image.load(background_path).convert()
-                self.background_image = pygame.transform.scale(self.background_image, (self.app.screen_width, self.app.screen_height))
-            except pygame.error as e:
-                print(f"Error loading background image {background_path}: {e}")
-        else:
-            print(f"Background image file not found: {background_path}")
-
-
-    def draw(self, screen):
-        if self.background_image:
-            screen.blit(self.background_image, (0,0))
-        else:
-            screen.fill((0, 0, 0)) # Default black if no background
-
-        self.game_widget.draw(screen) # Draw the game content
-
-    def update(self, dt):
-        self.game_widget.update(dt) # Update game logic
-
-    def handle_event(self, event):
-        # Pass relevant events to game_widget (player movement, shooting, pause)
-        self.game_widget.handle_event(event) # Player input handling
-        return False # Event might be handled by game_widget, but allow others if needed
-
-    def on_enter(self):
-        super().on_enter()
-        # GameWidget.start_game is called by PygameScreenManager.current.setter
-        # when screen is set to 'game'
-        pass
-
-    def on_leave(self):
-        super().on_leave()
-        # GameWidget.pause_game is called by PygameScreenManager.current.setter
-        # when screen is set away from 'game' (e.g., to 'pause')
-        pass
-
-
-class PauseScreen_Pygame(PygameScreen):
-    def __init__(self, name, app_ref, **kwargs):
-        super().__init__(name, app_ref)
-
-        button_width, button_height = 250, 80
-        center_x = self.app.screen_width / 2
-
-        # Title Label
-        title_font = pygame.font.Font(None, 60)
-        title_text_str = "PAUSED"
-        title_text_surf = title_font.render(title_text_str, True, (255, 255, 255))
-        title_rect = title_text_surf.get_rect(center=(center_x, self.app.screen_height * 0.7))
-        self.labels.append((title_text_str, title_text_surf, title_rect))
-
-        # Buttons
-        self.buttons.append(PygameButton("Resume Game", (center_x - button_width/2, self.app.screen_height * 0.5 - button_height/2, button_width, button_height), self.resume_game))
-        self.buttons.append(PygameButton("Settings", (center_x - button_width/2, self.app.screen_height * 0.35 - button_height/2, button_width, button_height), self.open_settings))
-        self.buttons.append(PygameButton("Exit to Main Menu", (center_x - button_width/2, self.app.screen_height * 0.2 - button_height/2, button_width, button_height), self.exit_to_menu))
-
-    def draw(self, screen):
-        # Draw a semi-transparent overlay
-        s = pygame.Surface((self.app.screen_width, self.app.screen_height), pygame.SRCALPHA)
-        s.fill((0, 0, 0, 128)) # Semi-transparent black
-        screen.blit(s, (0,0))
-
-        # Draw labels and buttons on top
-        for text_str, text_surface, rect in self.labels:
-            screen.blit(text_surface, rect)
-        for button in self.buttons:
-            button.draw(screen)
-
-    # These methods are correctly defined here as part of the class
-    def resume_game(self):
-        print("Pause screen: Resume Game pressed.")
-        self.app.root.current = 'game'
-
-    def open_settings(self):
-        print("Pause screen: Settings pressed.")
-        self.app.root._previous_screen = self.name # Store current screen to return to it
-        self.app.root.current = 'settings'
-
-    def exit_to_menu(self):
-        print("Pause screen: Exit to Main Menu pressed.")
-        self.app.root.screens['game'].game_widget.end_game() # Ensure game state is reset
-        self.app.root.current = 'menu' # Change screen to main menu
+    def goto(self, name, **kw):
+        if name not in self.screens:
+            return
+        if self._current is not None:
+            self._current.on_leave()
+        self._current = self.screens[name]
+        self._current.on_enter(**kw)

@@ -1,26 +1,13 @@
 https://github.com/helwan-linux/space-fight
 
-📁 hel-space-fight/
-├── 📁 assets
-│   ├── 📄 armored_enemy.png
-│   ├── 📄 background.png
-│   ├── 📄 bullet.png
-│   ├── 📄 bullet.wav
-│   ├── 📄 enemy.png
-│   ├── 📄 explosion.png
-│   ├── 📄 explosion.wav
-│   ├── 📄 fast_enemy.png
-│   ├── 📄 game_data.json
-│   ├── 📄 heart.png
-│   ├── 📄 icon.png
-│   ├── 📄 music.wav
-│   ├── 📄 player.png
-│   ├── 📄 powerup.png
-│   └── 📄 test_sfx.wav
-├── 📄 entities_pygame.py
-├── 📄 game_core_pygame.py
-├── 📄 game_data.json
-├── 📄 main.py
-├── 📄 main_pygame.py
-├── 📄 screens_pygame.py
-└── 📄 utils.py
+hel-space-fight/
+├── assets/                 (images + sounds; new: laser, hit, pickup, shield, bomb, warning, wave, click, enemy_shot)
+├── main_pygame.py          entry point, crash guard, fullscreen, save handling
+├── screens_pygame.py       menu / settings / game / pause / game-over (keyboard + mouse)
+├── game_core_pygame.py     world: waves, bosses, combo, collisions, effects, HUD
+├── entities_pygame.py      player, enemies, boss, bullets, power-ups, particles
+├── assets.py               cached images / sounds / fonts (never crashes on a missing file)
+├── utils.py                paths, safe atomic save, error log
+└── tools/
+    ├── make_sfx.py         regenerates the procedural sound effects
+    └── smoke_test.py       headless soak test (python3 tools/smoke_test.py)

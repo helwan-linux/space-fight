@@ -1,6 +1,6 @@
 # Maintainer: Helwan Linux Team <helwanlinux@gmail.com>
 pkgname=hel-space-fight
-pkgver=1.0.0
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="A space-themed game built with Pygame for the Helwan Linux community."
 arch=('any')
