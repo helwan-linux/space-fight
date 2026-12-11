@@ -3,7 +3,7 @@
 # Replace 'yourusername' and 'hel-space-fight' in url and source with your GitHub details.
 
 pkgname=hel-space-fight
-pkgver=1.1.0 # استخدم إصدارًا مناسبًا لمشروعك، وقم بتحديثه عند كل إصدار جديد.
+pkgver=2.0.0 # استخدم إصدارًا مناسبًا لمشروعك، وقم بتحديثه عند كل إصدار جديد.
 pkgrel=1
 pkgdesc="A space-themed game built with Pygame for the Helwan Linux community."
 arch=('any')
